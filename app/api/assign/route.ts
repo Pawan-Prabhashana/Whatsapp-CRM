@@ -60,22 +60,31 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
   }
 
-  // GHL's AI Extract Data action sends structured fields directly.
+  // GHL's AI Extract Data action sends structured fields. A GHL *webhook*
+  // nests them under `customData`; the dev simulator posts them at the top
+  // level. Prefer customData, fall back to the top level, for each field.
   const str = (v: unknown): string | null =>
     typeof v === "string" && v.trim() !== "" ? v.trim() : null;
 
-  const jobName = str(body?.job_name);
+  const custom =
+    body?.customData && typeof body.customData === "object"
+      ? (body.customData as Record<string, unknown>)
+      : {};
+  const field = (key: string): unknown => custom[key] ?? body?.[key];
+
+  const jobName = str(field("job_name"));
   if (jobName === null) {
     return NextResponse.json({ error: "job_name is required" }, { status: 400 });
   }
-  const assigneeName = str(body?.assignee_name);
+  const assigneeName = str(field("assignee_name"));
 
   // Optional numeric value (accept number or numeric string).
+  const rawValue = field("value");
   let value: number | null = null;
-  if (typeof body?.value === "number" && Number.isFinite(body.value)) {
-    value = body.value;
-  } else if (typeof body?.value === "string" && body.value.trim() !== "") {
-    const n = Number(body.value.replace(/[^0-9.]/g, ""));
+  if (typeof rawValue === "number" && Number.isFinite(rawValue)) {
+    value = rawValue;
+  } else if (typeof rawValue === "string" && rawValue.trim() !== "") {
+    const n = Number(rawValue.replace(/[^0-9.]/g, ""));
     value = Number.isFinite(n) ? n : null;
   }
 
@@ -87,7 +96,7 @@ export async function POST(req: Request) {
     assignee: assigneeName,
     value,
     currency: null,
-    deadline: str(body?.deadline),
+    deadline: str(field("deadline")),
     raw: jobName,
   };
 
