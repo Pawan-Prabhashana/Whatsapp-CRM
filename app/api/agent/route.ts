@@ -2,16 +2,17 @@ import { NextResponse } from "next/server";
 import { getGHLClient } from "@/lib/ghl";
 import { getGhlConfig } from "@/lib/ghl/env";
 import { resolveUserId } from "@/lib/ghl/users";
+import { sendWhatsAppMessage } from "@/lib/ghl/messages";
 import { chat, isConfigured, MissingApiKeyError } from "@/lib/ai/anthropic";
 import type { Job } from "@/lib/ghl/types";
 
 /**
- * POST /api/agent  { message: string }
+ * POST /api/agent  { message: string, contactId?: string }
  *
- * The conversational seam: Sachin sends a raw WhatsApp message, and this
- * endpoint classifies it into ONE of three v1 intents and acts — reusing the
- * exact same GHL client, user resolution, and write gate as /api/assign.
- * /api/assign is untouched; this is a separate, additive endpoint.
+ * The conversational seam: a raw WhatsApp message arrives (via the GHL webhook)
+ * and this endpoint classifies it into ONE of three v1 intents and acts —
+ * reusing the exact same GHL client, user resolution, and write gate as
+ * /api/assign. /api/assign is untouched; this is a separate, additive endpoint.
  *
  *   1. LIST_UNASSIGNED — read-only: open jobs with no owner.
  *   2. ASSIGN          — match job + resolve staff, then updateJob(assignee).
@@ -22,8 +23,14 @@ import type { Job } from "@/lib/ghl/types";
  * detection is one Haiku call; with no ANTHROPIC_API_KEY it degrades to a
  * help reply instead of crashing.
  *
- * Always returns { intent, reply, data, mode, allowWrites, writeSkippedReason? }.
- * `reply` is the WhatsApp-style message to send back to Sachin.
+ * OUTBOUND REPLY: after building `reply`, if a `contactId` is present AND writes
+ * are enabled, it sends `reply` straight back into the contact's WhatsApp
+ * conversation via GHL's Conversations API (sendWhatsAppMessage). No contactId
+ * (the dev simulator) or writes off → the send is skipped and `reply` is only
+ * returned in JSON, so testing never messages a real customer. A send failure
+ * is logged and swallowed — the JSON response is always returned.
+ *
+ * Always returns { intent, reply, data, mode, allowWrites, send, writeSkippedReason? }.
  */
 
 export const dynamic = "force-dynamic";
@@ -179,9 +186,13 @@ interface AgentResult {
 
 export async function POST(req: Request) {
   let message = "";
+  let contactId = "";
   try {
     const body = await req.json();
     message = typeof body?.message === "string" ? body.message : "";
+    // The GHL webhook now includes the contact so we can reply into their
+    // open conversation. Absent (e.g. the dev simulator) → we just return JSON.
+    contactId = typeof body?.contactId === "string" ? body.contactId.trim() : "";
   } catch {
     return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
   }
@@ -210,12 +221,45 @@ export async function POST(req: Request) {
       };
   }
 
+  // Send the reply back into the contact's WhatsApp conversation — but ONLY
+  // when we have a contact AND live writes are enabled. No contactId (the dev
+  // simulator) or writes off → skip the send and just return JSON, so testing
+  // never messages a real customer. Failures are logged, never thrown: the JSON
+  // response is always returned so the simulator and logs keep working.
+  let send: {
+    attempted: boolean;
+    sent: boolean;
+    skippedReason?: string;
+    messageId?: string;
+    error?: string;
+  } = { attempted: false, sent: false };
+
+  if (contactId && allowWrites) {
+    try {
+      const res = await sendWhatsAppMessage(contactId, out.reply);
+      send = { attempted: true, sent: true, messageId: res.messageId };
+    } catch (err) {
+      const error = String(err instanceof Error ? err.message : err);
+      console.error("[agent] WhatsApp reply send failed:", error);
+      send = { attempted: true, sent: false, error };
+    }
+  } else if (contactId && !allowWrites) {
+    send = {
+      attempted: false,
+      sent: false,
+      skippedReason: 'live writes disabled (GHL_ALLOW_WRITES !== "true")',
+    };
+  } else {
+    send = { attempted: false, sent: false, skippedReason: "no contactId — reply returned in JSON only" };
+  }
+
   return NextResponse.json({
     intent: out.intent,
     reply: out.reply,
     data: out.data,
     mode,
     allowWrites,
+    send,
     ...(out.writeSkippedReason ? { writeSkippedReason: out.writeSkippedReason } : {}),
   });
 }

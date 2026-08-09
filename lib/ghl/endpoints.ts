@@ -108,4 +108,20 @@ export const GHL_ENDPOINTS = {
   createOpportunity(): string {
     return `/opportunities/`;
   },
+
+  /**
+   * POST send an outbound message into a contact's conversation.
+   * ⚠️ WRITE — gated by GHL_ALLOW_WRITES.
+   *   Confirmed against GHL's OpenAPI spec (SendMessageBodyDto):
+   *     method/path: POST /conversations/messages
+   *     body: { type, contactId, message, ... } — `type` enum includes
+   *     "WhatsApp" (exact casing), the text field is `message`, and `contactId`
+   *     is a first-class body property (no conversationId needed — GHL routes to
+   *     the open conversation for that contact).
+   * https://marketplace.gohighlevel.com/docs/ghl/conversations/send-a-new-message
+   * https://github.com/GoHighLevel/highlevel-api-docs → apps/conversations.json
+   */
+  sendMessage(): string {
+    return `/conversations/messages`;
+  },
 } as const;
