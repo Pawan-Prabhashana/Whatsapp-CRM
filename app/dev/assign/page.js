@@ -5,21 +5,24 @@ import { useState } from "react";
 /**
  * Dev-only "WhatsApp simulator".
  *
- * WhatsApp is NOT connected yet — this textarea stands in for an inbound
- * message. It POSTs to /api/assign, then shows the parsed fields, the matched
- * job (and candidates), whether an assignment was applied, and the resulting
- * board. In mock mode an applied assignment mutates the fixtures, so the board
- * below (and the main "/" board) reflect the change.
+ * Parsing now happens upstream in GHL's native "AI Extract Data" action, which
+ * sends already-structured fields — so this stands in for that structured
+ * payload with two inputs (job name + assignee name) instead of a raw message.
+ * It POSTs { job_name, assignee_name } to /api/assign, then shows the parsed
+ * fields, the matched job (and candidates), whether an assignment was applied,
+ * and the resulting board. In mock mode an applied assignment mutates the
+ * fixtures, so the board below (and the main "/" board) reflect the change.
  */
 
 const SAMPLES = [
-  "Give the Farah business cards job to Mei", // clean assign
-  "someone should probably follow up on that banner thing", // vague
-  "morning! is the shop open today?", // non-assignment
+  { job_name: "Farah business cards", assignee_name: "Mei" }, // clean assign
+  { job_name: "banner", assignee_name: "" }, // vague / no assignee
+  { job_name: "Frosted glass vinyl", assignee_name: "Mei" }, // acceptance example
 ];
 
 export default function AssignSimulator() {
-  const [message, setMessage] = useState(SAMPLES[0]);
+  const [jobName, setJobName] = useState(SAMPLES[0].job_name);
+  const [assigneeName, setAssigneeName] = useState(SAMPLES[0].assignee_name);
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -31,7 +34,7 @@ export default function AssignSimulator() {
       const res = await fetch("/api/assign", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({ job_name: jobName, assignee_name: assigneeName }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -52,35 +55,59 @@ export default function AssignSimulator() {
         </span>
       </h1>
       <p className="mt-1 text-sm text-neutral-500 dark:text-neutral-400">
-        WhatsApp isn&apos;t connected — type a message as if Sachin sent one.
-        Parses it, matches a job, and (in mock) applies the assignment.
+        GHL&apos;s AI Extract Data action now parses the WhatsApp message and
+        sends structured fields. Enter them here, match a job, and (in mock)
+        apply the assignment.
       </p>
 
       <div className="mt-6">
-        <textarea
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          rows={3}
-          className="w-full rounded-lg border border-neutral-300 bg-white p-3 text-sm text-neutral-900 shadow-sm outline-none focus:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
-          placeholder="e.g. Give the Farah business cards job to Mei"
-        />
-        <div className="mt-2 flex flex-wrap items-center gap-2">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-neutral-500 dark:text-neutral-400">
+              job_name
+            </span>
+            <input
+              type="text"
+              value={jobName}
+              onChange={(e) => setJobName(e.target.value)}
+              className="w-full rounded-lg border border-neutral-300 bg-white p-2.5 text-sm text-neutral-900 shadow-sm outline-none focus:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
+              placeholder="e.g. Frosted glass vinyl"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs font-medium text-neutral-500 dark:text-neutral-400">
+              assignee_name
+            </span>
+            <input
+              type="text"
+              value={assigneeName}
+              onChange={(e) => setAssigneeName(e.target.value)}
+              className="w-full rounded-lg border border-neutral-300 bg-white p-2.5 text-sm text-neutral-900 shadow-sm outline-none focus:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
+              placeholder="e.g. Mei"
+            />
+          </label>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={simulate}
             disabled={loading}
             className="rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-neutral-800 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-200"
           >
-            {loading ? "Simulating…" : "Simulate message"}
+            {loading ? "Simulating…" : "Simulate assignment"}
           </button>
           {SAMPLES.map((s) => (
             <button
-              key={s}
+              key={`${s.job_name}/${s.assignee_name}`}
               type="button"
-              onClick={() => setMessage(s)}
+              onClick={() => {
+                setJobName(s.job_name);
+                setAssigneeName(s.assignee_name);
+              }}
               className="rounded-md border border-neutral-300 bg-white px-2.5 py-1 text-xs text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
             >
-              {s.length > 34 ? s.slice(0, 34) + "…" : s}
+              {s.job_name}
+              {s.assignee_name ? ` → ${s.assignee_name}` : ""}
             </button>
           ))}
         </div>

@@ -1,20 +1,21 @@
 import { NextResponse } from "next/server";
-import { parseAssignment } from "@/lib/parse/assignment";
 import { getGHLClient } from "@/lib/ghl";
 import { getGhlConfig } from "@/lib/ghl/env";
 import { resolveUserId, type UserRef } from "@/lib/ghl/users";
 import type { Job } from "@/lib/ghl/types";
 
 /**
- * POST /api/assign  { message: string }
+ * POST /api/assign  { job_name: string, assignee_name?: string, value?, deadline? }
  *
- * The seam WhatsApp will eventually plug into — for now driven by the dev
- * simulator at /dev/assign. Flow:
- *   1. parseAssignment(message) → structured instruction (one Haiku call).
- *   2. Fuzzy-match jobHint against listJobs() (contains on title/contactName).
+ * The seam WhatsApp plugs into. Parsing now happens UPSTREAM in GHL's native
+ * "AI Extract Data" workflow action, which sends us already-structured values —
+ * so there is no Anthropic call in this path anymore. Flow:
+ *   1. Read structured fields directly (job_name → jobHint, assignee_name →
+ *      assignee). `job_name` is required; a missing one is a 400.
+ *   2. Fuzzy-match job_name against listJobs() (contains on title/contactName).
  *   3. If matched + an assignee is present: resolve the assignee.
- *      - LIVE: convert the parsed NAME → a GHL user id (read-only). No unique
- *        match → do NOT assign; surface staffCandidates instead.
+ *      - LIVE: convert the NAME → a GHL user id (read-only). No unique match →
+ *        do NOT assign; surface staffCandidates instead.
  *      - MOCK: owners are names, used as-is.
  *   4. If resolved, updateJob() — MOCK mutates fixtures; LIVE stays HARD-gated
  *      by GHL_ALLOW_WRITES inside the client.
@@ -23,6 +24,18 @@ import type { Job } from "@/lib/ghl/types";
  */
 
 export const dynamic = "force-dynamic";
+
+/** The structured instruction, mirroring the old parser's output shape so the
+ *  downstream logic and the simulator's "Parsed" card stay unchanged. */
+interface Parsed {
+  intent: "assign" | "update" | "unknown";
+  jobHint: string | null;
+  assignee: string | null;
+  value: number | null;
+  currency: string | null;
+  deadline: string | null;
+  raw: string;
+}
 
 /** Fuzzy match: every whitespace token of the hint appears in the haystack. */
 function matches(job: Job, hint: string): boolean {
@@ -40,15 +53,44 @@ function scoreCandidate(job: Job, hint: string): number {
 }
 
 export async function POST(req: Request) {
-  let message = "";
+  let body: Record<string, unknown>;
   try {
-    const body = await req.json();
-    message = typeof body?.message === "string" ? body.message : "";
+    body = await req.json();
   } catch {
     return NextResponse.json({ error: "invalid JSON body" }, { status: 400 });
   }
 
-  const parsed = await parseAssignment(message);
+  // GHL's AI Extract Data action sends structured fields directly.
+  const str = (v: unknown): string | null =>
+    typeof v === "string" && v.trim() !== "" ? v.trim() : null;
+
+  const jobName = str(body?.job_name);
+  if (jobName === null) {
+    return NextResponse.json({ error: "job_name is required" }, { status: 400 });
+  }
+  const assigneeName = str(body?.assignee_name);
+
+  // Optional numeric value (accept number or numeric string).
+  let value: number | null = null;
+  if (typeof body?.value === "number" && Number.isFinite(body.value)) {
+    value = body.value;
+  } else if (typeof body?.value === "string" && body.value.trim() !== "") {
+    const n = Number(body.value.replace(/[^0-9.]/g, ""));
+    value = Number.isFinite(n) ? n : null;
+  }
+
+  // Build the same structured shape the old parser produced, so the resolve/
+  // assign logic below (and the simulator UI) stay behaviourally identical.
+  const parsed: Parsed = {
+    intent: "assign",
+    jobHint: jobName,
+    assignee: assigneeName,
+    value,
+    currency: null,
+    deadline: str(body?.deadline),
+    raw: jobName,
+  };
+
   const client = getGHLClient();
   const { mode, allowWrites } = getGhlConfig();
   const jobs = await client.listJobs();
